@@ -42,6 +42,7 @@ from trade_confirmation import (confirm_buy, confirm_sell, istanbul_to_utc, quan
 from trade_settings import known_quantity_step
 from trading_ui import (PanelInput, bars_since_loss_exit, build_decision_panel, describe_blocked, describe_code,
                         format_decision_time, resolve_decision_time)
+from signal_presentation import build_signal_presentation, closed_bars_for_signal
 import theme
 
 st.set_page_config(layout="wide", page_title="Pro Trader V48 (Modular Edition)")
@@ -318,6 +319,7 @@ active_src = ""
 composite_signals = {}  # Store composite signals per timeframe
 validation_statuses = {}
 rule_signals = {}  # spec 0022: varlığa göre günlük sinyal kuralı
+presentations = {}  # spec 0025: eski SAT soğuması ve aşırı satım notu
 for tf, label in intervals.items():
     df, src = get_market_data(src_pref, symbol, tf)
     if tf == "1d": active_src = src
@@ -328,12 +330,14 @@ for tf, label in intervals.items():
         # Tuned weights only apply to the daily signal — the optimizer
         # only ever validates against daily data (see weight_profiles.py).
         sig_weights = get_weights_for_symbol(symbol) if tf == "1d" else None
+        tf_closed = None
         # Stable (whipsaw-filtered) composite signal — closed candles only
         if tf == "1d" and not is_v1_scope(symbol):
             # V1 kapsamı dışı (ör. döviz): bileşen denetimi uygulanmaz, ekranda belirtilir.
             validation_statuses[tf] = "V1_DOGRULANMADI"
             comp_sig = generate_stable_signal(df, tf, weights=sig_weights,
                                               include_ml=DecisionEngineConfig.V1_INCLUDE_ML)
+            tf_closed = closed_bars_for_signal(df, tf)
         elif tf == "1d":
             evaluation_time = datetime.now(timezone.utc)
             policy = policy_for_symbol(symbol, evaluation_time)
@@ -344,6 +348,7 @@ for tf, label in intervals.items():
             )
             validation_statuses[tf] = validation.status
             closed_daily = validation.usable if validation.is_valid else None
+            tf_closed = closed_daily
             comp_sig = generate_validated_signal(
                 df, evaluation_time, policy,
                 provider_open=df.attrs.get("provider_open", set()),
@@ -363,10 +368,19 @@ for tf, label in intervals.items():
             validation_statuses[tf] = "V1_DOGRULANMADI"
             comp_sig = generate_stable_signal(df, tf, weights=sig_weights,
                                               include_ml=DecisionEngineConfig.V1_INCLUDE_ML)
+            tf_closed = closed_bars_for_signal(df, tf)
         composite_signals[tf] = comp_sig
+        pres = build_signal_presentation(
+            comp_sig,
+            tf_closed,
+            tf,
+            weights=sig_weights,
+            strict_components=(tf == "1d" and is_v1_scope(symbol)),
+        )
+        presentations[tf] = pres
 
         st.sidebar.markdown("---")
-        st.sidebar.markdown(theme.sidebar_signal(label, comp_sig), unsafe_allow_html=True)
+        st.sidebar.markdown(theme.sidebar_signal(label, comp_sig, presentation=pres), unsafe_allow_html=True)
         if tf == "1d" and is_v1_scope(symbol) and closed_daily is not None:
             import signal_rules
             v1_daily = Signal.BUY if "AL" in comp_sig.verdict else (
@@ -374,9 +388,14 @@ for tf, label in intervals.items():
             rule_signals[tf] = signal_rules.rule_signal(symbol, closed_daily, v1_daily)
             if rule_signals[tf].text:
                 st.sidebar.caption("📐 " + rule_signals[tf].text)
-        if comp_sig.entry_price > 0 and "AL" in comp_sig.verdict:
+        if pres.is_cooled_sell:
+            if pres.exit_summary:
+                st.sidebar.caption(f"ℹ️ {pres.exit_summary}")
+        elif comp_sig.entry_price > 0 and "AL" in comp_sig.verdict:
             st.sidebar.caption(f"🎯 TP: ${comp_sig.take_profit_1:,.2f} | 🛑 SL: ${comp_sig.stop_loss:,.2f}")
         elif "SAT" in comp_sig.verdict:
+            if pres.exit_summary:
+                st.sidebar.caption(f"🕒 {pres.exit_summary}")
             st.sidebar.caption("⚠️ Çıkış sinyali — short önerisi değildir")
 
         adv_patterns = detect_advanced_patterns(df)
@@ -568,6 +587,7 @@ if is_chart_renderable(df_view):
         st.caption(f"• {describe_code(warning)}")
 
     dash_col1, dash_col2, dash_col3 = st.columns([1.5, 1, 1.5])
+    active_pres = presentations.get(view_tf)
     
     with dash_col1:
         if active_signal.data_status != "GECERLI":
@@ -575,14 +595,18 @@ if is_chart_renderable(df_view):
             st.warning("⚠️ Karar üretilemedi: " + describe_code(
                 active_signal.data_status, active_signal.unavailable_components))
         else:
-            st.markdown(theme.verdict_card(active_signal), unsafe_allow_html=True)
-            if "AL" in active_signal.verdict:
+            st.markdown(theme.verdict_card(active_signal, presentation=active_pres), unsafe_allow_html=True)
+            if active_pres is not None and active_pres.is_cooled_sell:
+                st.markdown(theme.cooled_exit_card(active_pres), unsafe_allow_html=True)
+            elif "AL" in active_signal.verdict:
                 st.markdown(theme.trade_plan_card(active_signal), unsafe_allow_html=True)
             elif "SAT" in active_signal.verdict:
                 # Short trades are backtest-falsified; SAT = exit/stay out only
-                st.markdown(theme.exit_warning_card(active_signal), unsafe_allow_html=True)
+                st.markdown(theme.exit_warning_card(active_signal, presentation=active_pres), unsafe_allow_html=True)
             else:
                 st.info("ℹ️ İşlem sinyali yok. Piyasa izleniyor...")
+            if active_pres is not None and active_pres.oversold_note:
+                st.info(f"ℹ️ {active_pres.oversold_note}")
     
     with dash_col2:
         st.markdown("**📊 Boyut Skorları**")
@@ -604,6 +628,8 @@ if is_chart_renderable(df_view):
         rsi_val = df_view['RSI'].iloc[-1] if 'RSI' in df_view.columns else 50
         st.metric("Trend", trend)
         st.metric("RSI", f"{rsi_val:.1f}")
+        if active_pres is not None and active_pres.oversold_note:
+            st.caption(f"ℹ️ {active_pres.oversold_note}")
     
     with dash_col3:
         st.markdown("**💡 Sinyal Gerekçeleri**")
@@ -618,7 +644,9 @@ if is_chart_renderable(df_view):
         for tf_key, tf_label in intervals.items():
             cs = composite_signals.get(tf_key)
             if cs:
-                st.markdown(theme.tf_row(tf_label, cs.verdict, cs.confidence), unsafe_allow_html=True)
+                pres = presentations.get(tf_key)
+                shown_verdict = pres.display_verdict if pres is not None else cs.verdict
+                st.markdown(theme.tf_row(tf_label, shown_verdict, cs.confidence), unsafe_allow_html=True)
         
         st.markdown("---")
         st.markdown("**🧠 Tespitler**")
