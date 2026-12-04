@@ -29,11 +29,12 @@ PALETTE = {
 
 # Verdict → (color, terminal glyph). Glyphs replace emojis on the big lamp.
 VERDICT_STYLE = {
-    "GÜÇLÜ AL":  (PALETTE["up"],   "▲▲"),
-    "AL":        (PALETTE["up"],   "▲"),
-    "BEKLE":     (PALETTE["wait"], "◆"),
-    "SAT":       (PALETTE["down"], "▼"),
-    "GÜÇLÜ SAT": (PALETTE["down"], "▼▼"),
+    "GÜÇLÜ AL":     (PALETTE["up"],   "▲▲"),
+    "AL":           (PALETTE["up"],   "▲"),
+    "BEKLE":        (PALETTE["wait"], "◆"),
+    "NAKİTTE BEKLE": (PALETTE["wait"], "◆"),
+    "SAT":          (PALETTE["down"], "▼"),
+    "GÜÇLÜ SAT":    (PALETTE["down"], "▼▼"),
 }
 
 def verdict_color(verdict: str) -> str:
@@ -473,19 +474,25 @@ def page_header(asset: str, source: str) -> str:
   <span class="srcbadge">VERİ KAYNAĞI · <b>{src}</b></span>
 </div>"""
 
-def verdict_card(sig) -> str:
-    color, glyph = VERDICT_STYLE.get(sig.verdict, (PALETTE["wait"], "◆"))
-    conf = max(0, min(100, sig.confidence))
-    if sig.raw_verdict != sig.verdict:
-        chip = f'<div class="at-chip hot">⏳ Ham sinyal: {sig.raw_verdict} — onay bekliyor</div>'
-    elif sig.bars_held > 1:
-        chip = f'<div class="at-chip">{sig.bars_held} bardır stabil</div>'
+def verdict_card(sig, presentation=None) -> str:
+    if presentation is not None and presentation.is_cooled_sell:
+        shown_verdict = presentation.display_verdict
+        color, glyph = VERDICT_STYLE.get(shown_verdict, (PALETTE["wait"], "◆"))
+        chip = f'<div class="at-chip">{html.escape(presentation.chip_text)}</div>' if presentation.chip_text else ""
     else:
-        chip = ""
+        shown_verdict = sig.verdict
+        color, glyph = VERDICT_STYLE.get(shown_verdict, (PALETTE["wait"], "◆"))
+        if sig.raw_verdict != sig.verdict:
+            chip = f'<div class="at-chip hot">⏳ Ham sinyal: {html.escape(sig.raw_verdict)} — onay bekliyor</div>'
+        elif sig.bars_held > 1:
+            chip = f'<div class="at-chip">{sig.bars_held} bardır stabil</div>'
+        else:
+            chip = ""
+    conf = max(0, min(100, sig.confidence))
     return f"""
 <div class="at-verdict" style="--vc:{color};">
   <div class="glyph">{glyph}</div>
-  <div class="word">{sig.verdict}</div>
+  <div class="word">{html.escape(shown_verdict)}</div>
   <div class="meter"><div style="width:{conf:.0f}%"></div></div>
   <div class="sub">GÜVEN %{conf:.0f} · SKOR {sig.final_score:+.0f}</div>
   {chip}
@@ -504,15 +511,56 @@ def trade_plan_card(sig) -> str:
   <div class="row"><span class="k">Risk / Ödül</span><span class="v">1:{sig.risk_reward:.1f}</span></div>
 </div>"""
 
-def exit_warning_card(sig) -> str:
+def cooled_exit_card(presentation) -> str:
+    """Soğumuş SAT için nötr nakitte bekleme özeti (spec 0025)."""
+    from signal_presentation import format_price
+
+    color = PALETTE["wait"]
+    rows = []
+    origin = getattr(presentation, "sell_origin", None)
+    if origin is not None and not origin.truncated:
+        unit = "gün" if origin.timeframe == "1d" else "hafta"
+        date_val = origin.date.strftime("%d.%m.%Y")
+        if origin.timeframe != "1d":
+            date_val = f"{date_val} haftası"
+        rows.append(("Çıkış Tarihi", date_val))
+        rows.append(("Çıkış Kapanışı", format_price(origin.price)))
+        rows.append(("Geçen Süre", f"{origin.elapsed_bars} {unit}"))
+    rows.append(("Durum", "Yeni alım sinyali yok"))
+    rows_html = "\n  ".join(
+        f'<div class="row"><span class="k">{html.escape(k)}</span><span class="v">{html.escape(v)}</span></div>'
+        for k, v in rows
+    )
+    footer = ""
+    if getattr(presentation, "exit_summary", None):
+        footer = (
+            '<div style="font-size:12px; color:var(--muted); margin-top:8px;">'
+            f'{html.escape(presentation.exit_summary)}'
+            '</div>'
+        )
+    return f"""
+<div class="at-plan" style="--vc:{color};">
+  <div class="title">NAKİTTE BEKLE — ÇIKIŞ ÖNCEDEN VERİLDİ</div>
+  {rows_html}
+  {footer}
+</div>"""
+
+
+def exit_warning_card(sig, presentation=None) -> str:
     """SAT verdict card. Short trades are backtest-falsified (12 assets,
     avg -21%, 10/12 losers) — SAT's validated meaning is exit/stay out."""
     color = PALETTE["down"]
+    exit_row = ""
+    if presentation is not None and getattr(presentation, "exit_summary", None):
+        exit_row = (
+            f'\n  <div class="row"><span class="k">Çıkış</span>'
+            f'<span class="v">{html.escape(presentation.exit_summary)}</span></div>'
+        )
     return f"""
 <div class="at-plan" style="--vc:{color};">
   <div class="title">POZİSYONDAN ÇIK / UZAK DUR</div>
   <div class="row"><span class="k">Sinyal</span><span class="v down">{sig.verdict}</span></div>
-  <div class="row"><span class="k">Anlam</span><span class="v">Long pozisyonları kapat/azalt, yeni alım yapma</span></div>
+  <div class="row"><span class="k">Anlam</span><span class="v">Long pozisyonları kapat/azalt, yeni alım yapma</span></div>{exit_row}
   <div style="font-size:12px; color:var(--muted); margin-top:8px;">
     ⚠️ SAT sinyali short (açığa satış) önerisi DEĞİLDİR — short işlemler
     backtest'te 12 varlıkta ortalama −%21 ile doğrulanamadı.
@@ -552,7 +600,7 @@ def tf_row(tf_label: str, verdict: str, confidence: float) -> str:
 def reason_line(text: str) -> str:
     return f'<div class="at-reason">{text}</div>'
 
-def sidebar_signal(tf_label: str, sig) -> str:
+def sidebar_signal(tf_label: str, sig, presentation=None) -> str:
     status = getattr(sig, "data_status", "GECERLI")
     if status != "GECERLI":
         # Doğrulanamayan veri geçerli bir "BEKLE" olarak gösterilmez (spec 0003, Q5).
@@ -562,6 +610,13 @@ def sidebar_signal(tf_label: str, sig) -> str:
 <div class="at-sig">
   <div class="tf">{tf_label}</div>
   <div class="vd" style="color:{PALETTE['muted']}">⚠️ {text}</div>
+</div>"""
+    if presentation is not None and presentation.is_cooled_sell:
+        color = verdict_color(presentation.display_verdict)
+        return f"""
+<div class="at-sig">
+  <div class="tf">{tf_label}</div>
+  <div class="vd" style="color:{color}">⚪ {html.escape(presentation.display_verdict)}</div>
 </div>"""
     color = verdict_color(sig.verdict)
     return f"""
