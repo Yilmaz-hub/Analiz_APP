@@ -6,48 +6,72 @@ horizon elapses, and reports a per-(symbol, timeframe) track record — so the
 user can see what the AI predicted N bars ago, what actually happened, and
 how much the current prediction deserves to be trusted.
 
-Storage: FileConfig.PREDICTIONS_LOG_FILE, atomic tmp+replace writes (same
-pattern as weight_profiles.py). One record per (symbol, timeframe, anchor
-bar): Streamlit reruns and cache refreshes within the same bar do not
-duplicate; the FIRST forecast seen for a bar is the one kept (that is the
-one the user acted on).
+Storage (spec 0027 R02): the record store (`storage`, docs/storage.md), one
+document per (symbol, timeframe) under `predictions|<symbol>|<timeframe>`. The
+old local file (FileConfig.PREDICTIONS_LOG_FILE) was wiped on every cloud
+restart, so the journal never matured; its records are migrated on first read.
+One record per (symbol, timeframe, anchor bar): Streamlit reruns and cache
+refreshes within the same bar do not duplicate; the FIRST forecast seen for a
+bar is the one kept (that is the one the user acted on).
+
+A store that cannot be read or written never breaks the screen or the daily
+runner: the journal then reads as empty and the write is skipped (logged).
 """
 import json
 import os
 
 import pandas as pd
 
+import storage
 from config import FileConfig
 from logger import logger
 
 # Keep the journal bounded per (symbol, timeframe) key.
 MAX_RECORDS_PER_KEY = 100
-
-
-def _load():
-    f = FileConfig.PREDICTIONS_LOG_FILE
-    if os.path.exists(f):
-        try:
-            with open(f, 'r', encoding='utf-8') as fh:
-                return json.load(fh)
-        except Exception as e:
-            logger.error(f"Prediction log load error: {e}")
-    return {}
-
-
-def _save(data):
-    target = FileConfig.PREDICTIONS_LOG_FILE
-    tmp = f"{target}.tmp"
-    try:
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=1)
-        os.replace(tmp, target)
-    except Exception as e:
-        logger.error(f"Prediction log save error: {e}")
+DOC_PREFIX = "predictions"
 
 
 def _key(symbol, timeframe):
     return f"{symbol}|{timeframe}"
+
+
+def _doc_key(symbol, timeframe):
+    return f"{DOC_PREFIX}|{_key(symbol, timeframe)}"
+
+
+def _legacy(symbol, timeframe):
+    """Records of the old local journal file for this key (spec 0027 AC09)."""
+    f = FileConfig.PREDICTIONS_LOG_FILE
+    if not os.path.exists(f):
+        return []
+    try:
+        with open(f, 'r', encoding='utf-8') as fh:
+            return list(json.load(fh).get(_key(symbol, timeframe), []))
+    except Exception as e:
+        logger.error(f"Prediction log load error: {e}")
+        return []
+
+
+def _load(symbol, timeframe):
+    """(records oldest first, migrated). Legacy file records when the store has
+    none (`migrated` True: they still need writing). Records None when the
+    store cannot be read."""
+    try:
+        doc = storage.read_doc(_doc_key(symbol, timeframe))
+    except storage.StorageAccessError as e:
+        logger.error(f"Prediction journal read error: {e}")
+        return None, False
+    if doc is None:
+        legacy = _legacy(symbol, timeframe)
+        return legacy, bool(legacy)
+    return list(doc), False
+
+
+def _save(symbol, timeframe, recs):
+    try:
+        storage.write_doc(_doc_key(symbol, timeframe), recs[-MAX_RECORDS_PER_KEY:])
+    except storage.StorageAccessError as e:
+        logger.error(f"Prediction journal write error: {e}")
 
 
 def record_prediction(symbol, timeframe, df, f_dates, f_prices, ai_score):
@@ -61,8 +85,9 @@ def record_prediction(symbol, timeframe, df, f_dates, f_prices, ai_score):
         if anchor_price <= 0:
             return
 
-        data = _load()
-        recs = data.setdefault(_key(symbol, timeframe), [])
+        recs, _ = _load(symbol, timeframe)
+        if recs is None:
+            return  # store unreachable: never overwrite what we could not read
         if any(r.get("anchor") == anchor_time for r in recs):
             return  # already journaled for this bar
 
@@ -77,8 +102,7 @@ def record_prediction(symbol, timeframe, df, f_dates, f_prices, ai_score):
             "outcome": None,    # filled by evaluate_predictions at maturity
             "progress": None,   # refreshed by evaluate_predictions until then
         })
-        del recs[:-MAX_RECORDS_PER_KEY]
-        _save(data)
+        _save(symbol, timeframe, recs)
     except Exception as e:
         logger.debug(f"record_prediction failed: {e}")
 
@@ -91,9 +115,10 @@ def evaluate_predictions(symbol, timeframe, df):
     oldest first."""
     if df is None or len(df) == 0:
         return []
-    data = _load()
-    recs = data.get(_key(symbol, timeframe), [])
-    changed = False
+    recs, migrated = _load(symbol, timeframe)
+    if recs is None:
+        return []
+    stored = json.dumps(recs, sort_keys=True)
     for r in recs:
         try:
             if r.get("outcome") is not None:
@@ -114,18 +139,17 @@ def evaluate_predictions(symbol, timeframe, df):
                     "abs_error_pct": round(abs(pred_pct - real_pct), 3),
                 }
                 r["progress"] = None
-                changed = True
             else:
                 r["progress"] = {
                     "bars_elapsed": n,
                     "realized_change_pct": round(real_pct, 3),
                 }
-                changed = True
         except Exception as e:
             logger.debug(f"evaluate_predictions record skipped: {e}")
-    if changed:
-        _save(data)
+    if migrated or json.dumps(recs, sort_keys=True) != stored:   # AC07: no write without a change
+        _save(symbol, timeframe, recs)
     return recs
+
 
 
 def get_track_record(recs):
