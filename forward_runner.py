@@ -115,10 +115,24 @@ def _assumptions(asset_name: str) -> dict:
         value = str(raw.get(name, "")).strip()
         return value if value else "bilinmiyor"
 
+    step = str(raw.get("quantity_step", "")).strip() or f"{ForwardConfig.DEFAULT_QUANTITY_STEP:f} (standart)"
+
     return {"dolum": "ertesi gün açılışı", "stop": "2,5 ATR başlangıç stopu",
             "komisyon": known("commission_pct"), "makas": known("spread_bps"),
-            "kayma": known("slippage_bps"), "miktar adımı": known("quantity_step"),
+            "kayma": known("slippage_bps"), "miktar adımı": step,
             "sermaye": known("capital"), "işlem tutarı": known("notional")}
+
+
+def _effective_settings(name: str):
+    """Varlığın ayarları; miktar adımı girilmemişse standart adım (spec 0027 R01). Depodaki kayıt değişmez,
+    böylece sürüm parmak izi ve birikmiş takip korunur."""
+    from trade_settings import load_raw, parse_settings
+
+    parsed = parse_settings(load_raw(name))
+    if parsed.ok and parsed.settings.quantity_step is None:
+        parsed = replace(parsed, settings=replace(parsed.settings,
+                                                  quantity_step=ForwardConfig.DEFAULT_QUANTITY_STEP))
+    return parsed
 
 
 def process_asset(name: str, symbol: str, frame, source: str, *, now: datetime, real_clock: bool,
@@ -127,7 +141,6 @@ def process_asset(name: str, symbol: str, frame, source: str, *, now: datetime, 
 
     from regime_classifier import classify_frame, classify_latest
     from technical_analysis import build_v1_decisions, run_v1_strategy_backtest
-    from trade_settings import load_raw, parse_settings
 
     clock = clock or (lambda: now)
     info = market_map.market_of(symbol)
@@ -186,7 +199,7 @@ def process_asset(name: str, symbol: str, frame, source: str, *, now: datetime, 
             report.notes.append(f"{symbol} {earlier.candle_day}: mum sağlayıcıda revize edildi; karar değişmedi.")
 
     tracked = ft.decisions(symbol, version)
-    parsed = parse_settings(load_raw(name))
+    parsed = _effective_settings(name)
     if not parsed.ok or parsed.settings.quantity_step is None:
         report.notes.append(f"{symbol}: miktar adımı/varsayımlar eksik; sanal işlem hesaplanmadı.")
     elif tracked:
@@ -234,13 +247,39 @@ def _follow_trend_candidate(name, symbol, frame, source, *, now, real_clock, inc
     report.compute_seconds += side.compute_seconds
 
 
+PREDICTION_TIMEFRAME = "1d"
+
+
+def journal_prediction(symbol: str, frame, report: RunReport) -> None:
+    """Spec 0027 R03: varlığın günlük AI tahminini karneye yazar ve eski tahminleri puanlar. Ekran aynı belgeyi
+    okur. Tahmin üretilemezse yalnız not düşer; takip sürer (AC08)."""
+    import time
+
+    from prediction_tracker import evaluate_predictions, record_prediction
+
+    started = time.perf_counter()
+    try:
+        from ml_models import calculate_smart_prediction_FIXED
+
+        f_dates, f_prices, ai_score = calculate_smart_prediction_FIXED(frame)
+        if f_prices:
+            record_prediction(symbol, PREDICTION_TIMEFRAME, frame, f_dates, f_prices, ai_score)
+        evaluate_predictions(symbol, PREDICTION_TIMEFRAME, frame)
+    except Exception as exc:
+        report.notes.append(f"{symbol}: AI tahmini kaydedilemedi ({type(exc).__name__}).")
+    finally:
+        report.compute_seconds += time.perf_counter() - started
+
+
 def run(now: datetime, *, real_clock: bool, fetch, include_ml: bool,
-        symbols: list[str] | None = None, clock=None, follow_trend: bool = True) -> RunReport:
+        symbols: list[str] | None = None, clock=None, follow_trend: bool = True,
+        predict: bool | None = None) -> RunReport:
     import time
 
     from assets import load_assets
 
     clock = clock or ((lambda: datetime.now(timezone.utc)) if real_clock else (lambda: now))
+    predict = real_clock if predict is None else predict   # tatbikat koşusu gerçek karneye yazmaz
     report = RunReport()
     registered: set = set()
     assets = {s: s for s in symbols} if symbols else load_assets()
@@ -258,6 +297,8 @@ def run(now: datetime, *, real_clock: bool, fetch, include_ml: bool,
             continue
         process_asset(name, symbol, frame, source, now=now, real_clock=real_clock,
                       include_ml=include_ml, report=report, clock=clock)
+        if predict:
+            journal_prediction(symbol, frame, report)
         if follow_trend:
             _follow_trend_candidate(name, symbol, frame, source, now=now, real_clock=real_clock,
                                     include_ml=include_ml, report=report, clock=clock, registered=registered)

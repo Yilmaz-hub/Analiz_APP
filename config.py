@@ -465,6 +465,8 @@ class ForwardConfig:
     MIN_TRACKED_DAYS = 90             # Q07: zamanında izlenen gün
     MIN_CLOSED_TRADES = 30            # Q07
     MAX_BACKFILL_DAYS = 10            # kaçan günler bir çalışmada en fazla bu kadar tamamlanır
+    # Spec 0027 R01: miktar adımı girilmemiş varlıkta sanal takipte kullanılan standart adım.
+    DEFAULT_QUANTITY_STEP = Decimal("0.00000001")
     # Günlük mumun "kullanılabilir" olduğu an (UTC saat, dakika). Kripto: 00:00 UTC kesim (O2),
     # mum ertesi gün 00:00'da kapanır. Borsalar: seans kapanışı (ABD için kış saati, geç olan).
     SESSION_CLOSE_UTC = {"KRIPTO": (24, 0), "BIST": (15, 0), "ABD": (21, 0), "ALTIN": (21, 0)}
