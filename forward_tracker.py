@@ -156,12 +156,23 @@ def record(decision: ForwardDecision) -> bool:
     return False
 
 
+def _on_time(row) -> bool:
+    """Kayıtlı bayrak ya da bugünkü kurala göre zamanında (spec 0028: süre uzayınca eski kayıtlar da sayılır)."""
+    if bool(row.on_time):
+        return True
+    import market_map
+
+    info = market_map.market_of(row.asset)
+    return info is not None and is_on_time(info[0], date.fromisoformat(row.candle_day),
+                                           datetime.fromisoformat(row.evaluated_at))
+
+
 def _from_row(row) -> ForwardDecision:
     return ForwardDecision(
         asset=row.asset, strategy_version=row.strategy_version,
         candle_day=date.fromisoformat(row.candle_day), decision=row.decision, source=row.source,
         evaluated_at=datetime.fromisoformat(row.evaluated_at), candle=json.loads(row.candle),
-        assumptions=json.loads(row.assumptions), on_time=bool(row.on_time),
+        assumptions=json.loads(row.assumptions), on_time=_on_time(row),
         real_clock=bool(row.real_clock), regime=row.regime, regime_version=row.regime_version)
 
 
