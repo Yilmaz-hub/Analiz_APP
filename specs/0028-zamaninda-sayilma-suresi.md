@@ -6,7 +6,8 @@
 
 ## Intent
 İleri dönem sanal takip yalnız mumun kullanılabilir olmasından sonraki 2 saat içinde verilen kararı "zamanında"
-sayıyor. GitHub zamanlanmış işi 00:17 kesimini her gün ~5–6 saat geç başlattığı için kripto kararlarının çoğu
+sayıyor. GitHub zamanlanmış işi değişken gecikiyor (4 Ekim – 20 Aralık, 78 gün: günün ilk
+çalışması 25 gün 02:00 UTC'ye kadar, 72 gün 12:00 UTC'ye kadar başladı; medyan ~04:10). Bu yüzden kripto kararlarının çoğu
 "sonradan oluşturuldu" sayıldı: 78 günlük takipte sayaç 20/90'da kaldı ve kapanmış işlem sayacı pratikte hiç
 artamıyor. Karar yalnız kapanmış mumdan hesaplandığı için birkaç saatlik gecikme kararı değiştirmez. Başarı: GitHub
 gecikmesi yüzünden günler ve işlemler kaybolmaz; mevcut birikim geriye dönük düzelir.
