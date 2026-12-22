@@ -79,12 +79,12 @@ def test_ac38_backfilled_day_is_marked_late_and_not_counted():
     assert ft.tracked_days("BTC-USD", "V1") == 0
 
 
-def test_ac35_on_time_window_is_two_hours_after_data():
-    """AC35 — Veri geldikten sonra en çok 2 saat içindeki kayıt zamanında sayılır (sınır dahil)."""
+def test_ac35_on_time_window_is_twelve_hours_after_data():
+    """AC35 (spec 0028 AC01) — Veri geldikten sonra en çok 12 saat içindeki kayıt zamanında sayılır (sınır dahil)."""
     ready = ft.available_at("KRIPTO", D0)
     assert ready == datetime(2026, 6, 2, 0, 0, tzinfo=timezone.utc)
-    assert ft.is_on_time("KRIPTO", D0, ready + timedelta(hours=2))
-    assert not ft.is_on_time("KRIPTO", D0, ready + timedelta(hours=2, seconds=1))
+    assert ft.is_on_time("KRIPTO", D0, ready + timedelta(hours=12))
+    assert not ft.is_on_time("KRIPTO", D0, ready + timedelta(hours=12, seconds=1))
 
 
 def test_ac63_missing_day_is_not_counted():

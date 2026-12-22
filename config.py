@@ -461,7 +461,9 @@ class PerformanceConfig:
 
 class ForwardConfig:
     """Spec 0005 Adım 7 — ileri dönem sanal takip (Q06a, Q06b, Q07, O2)."""
-    ON_TIME_HOURS = 2                 # veri geldikten sonra bu süre içinde kayıt = zamanında
+    # Veri geldikten sonra bu süre içinde kayıt = zamanında. Spec 0028: 2 → 12 saat; GitHub zamanlanmış işi
+    # değişken gecikiyor (78 günde ilk çalışma medyanı ~04:10 UTC). Karar yalnız kapanmış mumdan hesaplanır, gecikme kararı değiştirmez.
+    ON_TIME_HOURS = 12
     MIN_TRACKED_DAYS = 90             # Q07: zamanında izlenen gün
     MIN_CLOSED_TRADES = 30            # Q07
     MAX_BACKFILL_DAYS = 10            # kaçan günler bir çalışmada en fazla bu kadar tamamlanır
